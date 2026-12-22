@@ -140,8 +140,10 @@ namespace Mister.Version.Core.Services
                 LogVersionTagInfo(globalVersionTag, projectVersionTag, baseVersionTag);
             }
 
+            var lastReleaseTag = FindLastReleaseBeforeConfigVersion(baseVersionTag, projectVersionTag, branchType, options);
+
             // Calculate the new version based on changes
-            var result = CalculateNewVersion(baseVersionTag, projectVersionTag, globalVersionTag, 
+            var result = CalculateNewVersion(baseVersionTag, projectVersionTag, globalVersionTag, lastReleaseTag,
                 relativeProjectPath, options.ProjectName, branchType, currentBranch, options);
 
             // Store the previous version from the base tag
@@ -256,11 +258,53 @@ namespace Mister.Version.Core.Services
         }
 
         /// <summary>
+        /// When the configured baseVersion starts a series the project has no tag in yet, finds the project's last
+        /// release: changes count from it, and an unchanged project keeps its version. Null when the base version
+        /// comes from a tag, or when the project has no reachable tag of its own.
+        /// </summary>
+        private VersionTag FindLastReleaseBeforeConfigVersion(VersionTag baseVersionTag, VersionTag projectTag,
+            BranchType branchType, VersionOptions options)
+        {
+            if (baseVersionTag.Commit != null || string.IsNullOrEmpty(options.BaseVersion))
+            {
+                return null;
+            }
+
+            // On a release branch only tags of the branch's own major.minor are looked up. The last release is usually
+            // from an earlier series, so look again without that filter.
+            var lookupBranchType = branchType;
+            if (projectTag == null && branchType == BranchType.Release)
+            {
+                lookupBranchType = BranchType.Main;
+                projectTag = _gitService.GetProjectVersionTag(options.ProjectName, lookupBranchType, options.TagPrefix, options);
+            }
+
+            if (projectTag?.Commit == null)
+            {
+                return null;
+            }
+
+            // A global release of a newer cycle also released this project. The configured base version hides it in
+            // the regular lookup, so look it up without one.
+            var globalTag = _gitService.GetGlobalVersionTag(lookupBranchType, new VersionOptions
+            {
+                RepoRoot = options.RepoRoot,
+                TagPrefix = options.TagPrefix,
+                BranchName = options.BranchName,
+                GitIntegration = options.GitIntegration
+            });
+
+            return globalTag?.Commit != null
+                ? DetermineBaseVersion(globalTag, projectTag, lookupBranchType)
+                : projectTag;
+        }
+
+        /// <summary>
         /// Calculates the new version for a project based on changes and branch type.
         /// This is the main orchestration method that coordinates version calculation.
         /// </summary>
         private VersionResult CalculateNewVersion(VersionTag baseVersionTag, VersionTag projectTag,
-            VersionTag globalTag, string projectPath, string projectName, BranchType branchType,
+            VersionTag globalTag, VersionTag lastReleaseTag, string projectPath, string projectName, BranchType branchType,
             string branchName, VersionOptions options)
         {
             var newVersion = baseVersionTag.SemVer.Clone();
@@ -280,7 +324,7 @@ namespace Mister.Version.Core.Services
             }
 
             // Determine if project has changes and handle initial repository scenarios
-            var changeDetection = DetermineChangeStatus(baseVersionTag, projectPath, projectName, options, result);
+            var changeDetection = DetermineChangeStatus(baseVersionTag, lastReleaseTag, projectPath, projectName, options, result);
             if (changeDetection.EarlyReturn != null)
             {
                 return changeDetection.EarlyReturn;
@@ -318,7 +362,7 @@ namespace Mister.Version.Core.Services
             }
             else
             {
-                HandleNoChangesDetected(projectTag, globalTag, baseVersionTag, newVersion,
+                HandleNoChangesDetected(lastReleaseTag ?? projectTag, globalTag, baseVersionTag, newVersion,
                     branchType, result);
             }
 
@@ -374,7 +418,7 @@ namespace Mister.Version.Core.Services
         /// Handles complex scenarios including initial repositories, config-based versions,
         /// and existing tags. May return an early VersionResult in some cases.
         /// </summary>
-        private ChangeDetectionResult DetermineChangeStatus(VersionTag baseVersionTag, string projectPath,
+        private ChangeDetectionResult DetermineChangeStatus(VersionTag baseVersionTag, VersionTag lastReleaseTag, string projectPath,
             string projectName, VersionOptions options, VersionResult result)
         {
             bool hasChanges = false;
@@ -397,7 +441,7 @@ namespace Mister.Version.Core.Services
             else if (baseVersionTag.Commit == null && !string.IsNullOrEmpty(options.BaseVersion))
             {
                 // Using config baseVersion - complex change detection logic
-                var configResult = HandleConfigBasedVersionChanges(baseVersionTag, projectPath, projectName,
+                var configResult = HandleConfigBasedVersionChanges(baseVersionTag, lastReleaseTag, projectPath, projectName,
                     options, result);
                 if (configResult.EarlyReturn != null)
                 {
@@ -520,7 +564,7 @@ namespace Mister.Version.Core.Services
         /// This includes checking if the config version has been tagged, finding last tagged commit,
         /// and determining if the project has changes.
         /// </summary>
-        private ChangeDetectionResult HandleConfigBasedVersionChanges(VersionTag baseVersionTag,
+        private ChangeDetectionResult HandleConfigBasedVersionChanges(VersionTag baseVersionTag, VersionTag lastReleaseTag,
             string projectPath, string projectName, VersionOptions options, VersionResult result)
         {
             var baseVersionString = baseVersionTag.SemVer.ToVersionString();
@@ -535,7 +579,7 @@ namespace Mister.Version.Core.Services
             else
             {
                 // First use of this base version
-                return HandleNewConfigVersion(baseVersionTag, projectPath, projectName, options, result);
+                return HandleNewConfigVersion(baseVersionTag, lastReleaseTag, projectPath, projectName, options, result);
             }
         }
 
@@ -579,11 +623,12 @@ namespace Mister.Version.Core.Services
         /// <summary>
         /// Handles scenario where config baseVersion is being used for the first time
         /// </summary>
-        private ChangeDetectionResult HandleNewConfigVersion(VersionTag baseVersionTag, string projectPath,
+        private ChangeDetectionResult HandleNewConfigVersion(VersionTag baseVersionTag, VersionTag lastReleaseTag, string projectPath,
             string projectName, VersionOptions options, VersionResult result)
         {
-            // Find the last commit that had a tag (any tag) to use as a baseline
-            LibGit2Sharp.Commit lastTaggedCommit = FindLastTaggedCommit();
+            // Compare with the project's own last release: another project's later tag says nothing about this one.
+            // A project that was never tagged is compared with the newest tag in the repository.
+            LibGit2Sharp.Commit lastTaggedCommit = lastReleaseTag?.Commit ?? FindLastTaggedCommit();
 
             if (lastTaggedCommit != null)
             {

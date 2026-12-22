@@ -95,7 +95,7 @@ namespace Mister.Version.Tests
             public string StdErr { get; set; }
         }
 
-        private static string FindCli()
+        internal static string FindCli()
         {
             var baseDirectory = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             // .../Mister.Version.Tests/bin/<Configuration>/<tfm>
@@ -121,7 +121,7 @@ namespace Mister.Version.Tests
             return null;
         }
 
-        private static string FindDotnet()
+        internal static string FindDotnet()
         {
             var hostPath = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
             if (!string.IsNullOrEmpty(hostPath) && File.Exists(hostPath))
