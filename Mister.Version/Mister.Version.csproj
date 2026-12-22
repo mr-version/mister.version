@@ -34,17 +34,17 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.Build.Framework" Version="18.0.2" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.Build.Utilities.Core" Version="18.0.2" PrivateAssets="all" ExcludeAssets="Runtime">
+		<PackageReference Include="Microsoft.Build.Framework" Version="18.9.6" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.Build.Utilities.Core" Version="18.9.6" PrivateAssets="all" ExcludeAssets="Runtime">
 		  <IncludeAssets>compile; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
-		<PackageReference Include="LibGit2Sharp" Version="0.31.0" PrivateAssets="all" />
+		<PackageReference Include="LibGit2Sharp" Version="0.32.0" PrivateAssets="all" />
 		<!-- Native libgit2 for every RID: tasks/net8.0/runtimes/<rid>/native (resolved through the task's deps.json by
 		     MSBuild's plugin load context) and tasks/net472/lib/win32/<arch> (LibGit2Sharp's .NET Framework probe path) -->
-		<PackageReference Include="LibGit2Sharp.NativeBinaries" Version="2.0.323" PrivateAssets="all" />
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" PrivateAssets="all" />
-		<PackageReference Include="System.Text.Json" Version="10.0.0" PrivateAssets="all" />
-		<PackageReference Include="YamlDotNet" Version="16.3.0" PrivateAssets="all" />
+		<PackageReference Include="LibGit2Sharp.NativeBinaries" Version="2.0.324" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" PrivateAssets="all" />
+		<PackageReference Include="System.Text.Json" Version="10.0.11" PrivateAssets="all" />
+		<PackageReference Include="YamlDotNet" Version="18.1.0" PrivateAssets="all" />
 	</ItemGroup>
 
 	<!-- Reference the core project -->
