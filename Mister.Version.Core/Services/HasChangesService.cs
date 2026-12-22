@@ -89,25 +89,38 @@ namespace Mister.Version.Core.Services
                     var versionOptions = new VersionOptions
                     {
                         TagPrefix = request.TagPrefix,
-                        ProjectName = projectName
+                        ProjectName = projectName,
+                        // Only tags reachable from HEAD, like the version calculation
+                        GitIntegration = new GitIntegrationConfig()
                     };
 
-                    // Try project-specific tag first
+                    // Try project-specific tag first, then fall back to global tag
                     var projectTag = _gitService.GetProjectVersionTag(projectName, branchType, request.TagPrefix, versionOptions);
+                    var globalTag = projectTag?.Commit != null ? null : _gitService.GetGlobalVersionTag(branchType, versionOptions);
+
+                    if (branchType == BranchType.Release && projectTag?.Commit == null && globalTag?.Commit == null)
+                    {
+                        // On a release branch only tags of the branch's own major.minor are looked up. Without one, the
+                        // project's last release is from an earlier series: the newer of its own and the global tag.
+                        projectTag = _gitService.GetProjectVersionTag(projectName, BranchType.Main, request.TagPrefix, versionOptions);
+                        globalTag = _gitService.GetGlobalVersionTag(BranchType.Main, versionOptions);
+                        if (projectTag?.Commit != null && globalTag?.Commit != null &&
+                            (globalTag.SemVer.Major > projectTag.SemVer.Major ||
+                             (globalTag.SemVer.Major == projectTag.SemVer.Major && globalTag.SemVer.Minor > projectTag.SemVer.Minor)))
+                        {
+                            projectTag = null;
+                        }
+                    }
+
                     if (projectTag?.Commit != null)
                     {
                         compareCommit = projectTag.Commit;
                         comparedAgainst = projectTag.Tag?.FriendlyName ?? $"{projectName}-{request.TagPrefix}{projectTag.SemVer}";
                     }
-                    else
+                    else if (globalTag?.Commit != null)
                     {
-                        // Fall back to global tag
-                        var globalTag = _gitService.GetGlobalVersionTag(branchType, versionOptions);
-                        if (globalTag?.Commit != null)
-                        {
-                            compareCommit = globalTag.Commit;
-                            comparedAgainst = globalTag.Tag?.FriendlyName ?? $"{request.TagPrefix}{globalTag.SemVer}";
-                        }
+                        compareCommit = globalTag.Commit;
+                        comparedAgainst = globalTag.Tag?.FriendlyName ?? $"{request.TagPrefix}{globalTag.SemVer}";
                     }
                 }
 

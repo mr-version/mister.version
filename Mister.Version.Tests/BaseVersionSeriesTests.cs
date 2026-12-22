@@ -285,5 +285,84 @@ namespace Mister.Version.Tests
             Change("LibA");
             AssertVersions(("LibA", "9.0.0", true));
         }
+
+        [Theory]
+        [InlineData("liba/v8.5.3;libb/v8.5.3;app/v8.5.3")]
+        [InlineData("v8.5.3")]
+        public void ReleaseBranchWithoutABaseVersion_ReleasesOnlyWhatChanged(string tags)
+        {
+            Write("mr-version.yml", "prereleaseType: none\ndefaultIncrement: patch\n");
+            Commit("no base version");
+            foreach (var tag in tags.Split(';')) _repo.ApplyTag(tag);
+            Checkout("release/9.0");
+            AssertVersions(("LibA", "8.5.3", false), ("LibB", "8.5.3", false), ("App", "8.5.3", false));
+
+            Change("LibB");
+            AssertVersions(("LibA", "8.5.3", false), ("LibB", "9.0.0", true), ("App", "9.0.0", true));
+
+            _repo.ApplyTag("libb/v9.0.0");
+            Change("LibB");
+            AssertVersions(("LibA", "8.5.3", false), ("LibB", "9.0.1", true), ("App", "9.0.0", true));
+        }
+
+        private (bool Changed, string Against) HasChanges(string project)
+        {
+            var task = new HasChangesTask
+            {
+                BuildEngine = new MockBuildEngine(),
+                ProjectPath = Path.Combine(_root, "src", project, project + ".csproj"),
+                RepoRoot = _root,
+                Dependencies = project == "App"
+                    ? new[] { new TaskItem(Path.Combine(_root, "src", "LibB", "LibB.csproj")) }
+                    : Array.Empty<TaskItem>()
+            };
+            Assert.True(task.Execute());
+            return (task.HasChanges, task.ComparedAgainst);
+        }
+
+        [Theory]
+        [InlineData("release/9.0")]
+        [InlineData("v9.0.0")]
+        [InlineData("main")]
+        public void HasChangesTask_ComparesWithTheLastRelease(string branch)
+        {
+            TagAll("8.5.3");
+            Checkout(branch);
+            Assert.Equal((false, "liba/v8.5.3"), HasChanges("LibA"));
+
+            Change("LibB");
+            Assert.Equal((false, "liba/v8.5.3"), HasChanges("LibA"));
+            Assert.Equal((true, "libb/v8.5.3"), HasChanges("LibB"));
+            Assert.Equal((true, "app/v8.5.3"), HasChanges("App"));
+
+            _repo.ApplyTag("libb/v9.0.0");
+            Assert.Equal((false, "libb/v9.0.0"), HasChanges("LibB"));
+        }
+
+        [Fact]
+        public void HasChangesTask_OnAReleaseBranch_UsesANewerGlobalRelease()
+        {
+            TagAll("8.5.3");
+            Change("LibA");
+            _repo.ApplyTag("v8.6.0");
+            Checkout("release/9.0");
+
+            Assert.Equal((false, "v8.6.0"), HasChanges("LibA"));
+        }
+
+        [Theory]
+        [InlineData("release/9.0")]
+        [InlineData("main")]
+        public void HasChangesTask_IgnoresTagsNotReachableFromHead(string branch)
+        {
+            TagAll("8.5.3");
+            Checkout(branch);
+            Commands.Checkout(_repo, _repo.CreateBranch("side"));
+            Change("LibA");
+            _repo.ApplyTag("liba/v9.0.0");
+            Commands.Checkout(_repo, _repo.Branches[branch]);
+
+            Assert.Equal((false, "liba/v8.5.3"), HasChanges("LibA"));
+        }
     }
 }
