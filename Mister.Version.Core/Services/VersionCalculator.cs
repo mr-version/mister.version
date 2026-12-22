@@ -260,7 +260,7 @@ namespace Mister.Version.Core.Services
         /// <summary>
         /// When the configured baseVersion starts a series the project has no tag in yet, finds the project's last
         /// release: changes count from it, and an unchanged project keeps its version. Null when the base version
-        /// comes from a tag, or when the project has no reachable tag of its own.
+        /// comes from a tag, or when neither a project tag nor a global tag is reachable.
         /// </summary>
         private VersionTag FindLastReleaseBeforeConfigVersion(VersionTag baseVersionTag, VersionTag projectTag,
             BranchType branchType, VersionOptions options)
@@ -279,12 +279,13 @@ namespace Mister.Version.Core.Services
                 projectTag = _gitService.GetProjectVersionTag(options.ProjectName, lookupBranchType, options.TagPrefix, options);
             }
 
-            if (projectTag?.Commit == null)
+            if (projectTag != null && projectTag.Commit == null)
             {
                 return null;
             }
 
-            // A global release of a newer cycle also released this project. The configured base version hides it in
+            // A global release released every project, so it counts for a project without a tag of its own, and
+            // instead of the project's own tag when it starts a newer cycle. The configured base version hides it in
             // the regular lookup, so look it up without one.
             var globalTag = _gitService.GetGlobalVersionTag(lookupBranchType, new VersionOptions
             {
@@ -627,7 +628,7 @@ namespace Mister.Version.Core.Services
             string projectName, VersionOptions options, VersionResult result)
         {
             // Compare with the project's own last release: another project's later tag says nothing about this one.
-            // A project that was never tagged is compared with the newest tag in the repository.
+            // A project that was never released is compared with the newest tag in the repository.
             LibGit2Sharp.Commit lastTaggedCommit = lastReleaseTag?.Commit ?? FindLastTaggedCommit();
 
             if (lastTaggedCommit != null)
@@ -821,7 +822,9 @@ namespace Mister.Version.Core.Services
                 // Project has an existing version and no changes - keep the existing version
                 result.SemVer = projectTag.SemVer.Clone();
                 result.Version = result.SemVer.ToVersionString();
-                result.ChangeReason = "No changes detected, using existing project version";
+                result.ChangeReason = projectTag.IsGlobal
+                    ? "No changes detected, using existing global version"
+                    : "No changes detected, using existing project version";
                 _logger("Debug", $"No changes, keeping existing version: {result.Version}");
             }
             else if (globalTag != null && globalTag.Commit != null &&
