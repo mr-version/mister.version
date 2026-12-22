@@ -1,6 +1,6 @@
 # Mister.Version MSBuild Integration
 
-![version](https://img.shields.io/badge/version-3.0.0-blue.svg)
+![version](https://img.shields.io/badge/version-3.1.0-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-8.0-purple.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
