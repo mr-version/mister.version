@@ -255,6 +255,27 @@ namespace Mister.Version.Tests
         [Theory]
         [InlineData("v9.0.0")]
         [InlineData("main")]
+        public void OnlyAGlobalTag_ProjectsKeepItUntilTheyOrADependencyChange(string branch)
+        {
+            _repo.ApplyTag("v8.5.3");
+            Checkout(branch);
+            AssertVersions(("LibA", "8.5.3", false), ("LibB", "8.5.3", false), ("App", "8.5.3", false));
+
+            Change("LibB");
+            AssertVersions(("LibA", "8.5.3", false), ("LibB", "9.0.0", true), ("App", "9.0.0", true));
+
+            // Tagging another project does not hide App's pending change
+            _repo.ApplyTag("libb/v9.0.0");
+            AssertVersions(("LibA", "8.5.3", false), ("LibB", "9.0.0", false), ("App", "9.0.0", true));
+
+            _repo.ApplyTag("v9.0.0");
+            Change("LibA");
+            AssertVersions(("LibA", "9.0.1", true), ("App", "9.0.0", false));
+        }
+
+        [Theory]
+        [InlineData("v9.0.0")]
+        [InlineData("main")]
         public void ProjectWithoutAnyTag_IsStillComparedWithTheNewestTag(string branch)
         {
             _repo.ApplyTag("libb/v8.5.3");
