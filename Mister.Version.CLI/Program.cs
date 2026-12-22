@@ -261,7 +261,7 @@ namespace Mister.Version.CLI
 
                     foreach (var name in candidates)
                     {
-                        if (repo.Tags.FirstOrDefault(t => t.FriendlyName == name)?.PeeledTarget is Commit commit)
+                        if (Reference.IsValidName("refs/tags/" + name) && repo.Tags[name]?.PeeledTarget is Commit commit)
                         {
                             return commit;
                         }
@@ -297,7 +297,7 @@ namespace Mister.Version.CLI
 
                     if (projectDirectory != null)
                     {
-                        commits = commits.Where(c => TouchesDirectory(repo, c, projectDirectory)).ToList();
+                        commits = commits.Where(c => GitService.PathChanged(c.Parents.FirstOrDefault()?.Tree, c.Tree, projectDirectory.Trim('/'))).ToList();
                     }
                 }
                 else
@@ -400,12 +400,6 @@ namespace Mister.Version.CLI
                 }
                 return 1;
             }
-        }
-
-        private static bool TouchesDirectory(Repository repo, Commit commit, string directory)
-        {
-            var parent = commit.Parents.FirstOrDefault();
-            return repo.Diff.Compare<TreeChanges>(parent?.Tree, commit.Tree, new[] { directory.TrimEnd('/') + "/" }).Count > 0;
         }
     }
 

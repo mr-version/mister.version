@@ -391,15 +391,10 @@ namespace Mister.Version.Core.Services
                 _logger?.Invoke("Info", "Repository is a shallow clone - version tag history may be limited");
             }
 
-            // All tags starting with the prefix are global candidates (v1.0.0, v1.0.0-alpha.1, ...). Work on
-            // (name, target sha) pairs from one ref enumeration; commits are peeled lazily, in precedence order,
-            // so repositories with thousands of tags don't pay an object lookup per tag per calculation.
+            // All tags starting with the prefix are global candidates (v1.0.0, v1.0.0-alpha.1, ...). They are the same
+            // for every project, so they are parsed once; commits are peeled lazily, in precedence order.
             var prefix = options.TagPrefix ?? string.Empty;
-            var candidates = OrderByPrecedence(GetTagRefs()
-                .Where(t => t.Name.Length > prefix.Length && t.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                .Select(t => new TagCandidate(t.Name, t.TargetSha, ParseSemVer(t.Name.Substring(prefix.Length))))
-                .Where(c => c.SemVer != null))
-                .ToList();
+            var candidates = Tags.GlobalCandidates(prefix, () => FindCandidates(new[] { prefix }));
 
             // Filter tags based on branch type
             if (branchType == BranchType.Release)
@@ -494,14 +489,14 @@ namespace Mister.Version.Core.Services
             if (options?.GitIntegration != null)
             {
                 // The lookup also depends on these settings
-                cacheKey += $"_{options.GitIntegration.ValidateTagAncestry}_{string.Join(";", options.GitIntegration.CustomTagPatterns ?? new List<string>())}";
+                cacheKey += $"_{options.BranchName}_{options.GitIntegration.ValidateTagAncestry}_{string.Join(";", options.GitIntegration.CustomTagPatterns ?? new List<string>())}";
             }
             if (_cache != null)
             {
                 var cachedTag = _cache.GetProjectVersionTag(cacheKey);
                 if (cachedTag != null)
                 {
-                    return cachedTag;
+                    return Rebind(cachedTag);
                 }
             }
 
@@ -547,22 +542,7 @@ namespace Mister.Version.Core.Services
 
             // Note: We don't support suffix format (v1.2.3-projectname) as it conflicts with feature branch tags
 
-            var projectCandidates = OrderByPrecedence(GetTagRefs()
-                .Select(t =>
-                {
-                    // Extract the version part after the first matching prefix
-                    foreach (var candidatePrefix in possiblePrefixes)
-                    {
-                        if (t.Name.Length > candidatePrefix.Length &&
-                            t.Name.StartsWith(candidatePrefix, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return new TagCandidate(t.Name, t.TargetSha, ParseSemVer(t.Name.Substring(candidatePrefix.Length)));
-                        }
-                    }
-                    return null;
-                })
-                .Where(c => c?.SemVer != null))
-                .ToList();
+            var projectCandidates = FindCandidates(possiblePrefixes.Distinct(StringComparer.OrdinalIgnoreCase));
 
             // Filter tags based on branch type
             if (branchType == BranchType.Release)
@@ -862,6 +842,20 @@ namespace Mister.Version.Core.Services
                 return baseTree == null || headTree == null || baseTree.Id != headTree.Id;
             }
 
+            // Most changes are elsewhere: stop at the first folder on the way that is the same in both trees
+            Tree baseFolder = baseTree, headFolder = headTree;
+            foreach (var part in relativePath.Split('/'))
+            {
+                var baseEntry = baseFolder?[part];
+                var headEntry = headFolder?[part];
+                if (baseEntry == null || headEntry == null)
+                    break;
+                if (baseEntry.Target.Id == headEntry.Target.Id && baseEntry.Mode == headEntry.Mode)
+                    return false;
+                baseFolder = baseEntry.TargetType == TreeEntryTargetType.Tree ? (Tree)baseEntry.Target : null;
+                headFolder = headEntry.TargetType == TreeEntryTargetType.Tree ? (Tree)headEntry.Target : null;
+            }
+
             var before = baseTree == null ? null : FindEntry(baseTree, relativePath);
             var after = headTree == null ? null : FindEntry(headTree, relativePath);
             if (before == null && after == null)
@@ -890,12 +884,83 @@ namespace Mister.Version.Core.Services
                     // A path below a submodule: the submodule's commit pointer stands for everything in it
                     return found != null && found.TargetType == TreeEntryTargetType.GitLink ? found : null;
                 }
-                found = current.FirstOrDefault(e => string.Equals(e.Name, part, StringComparison.OrdinalIgnoreCase));
+                // Listing a folder is slow for large ones, so only do it when the exact name is not there
+                found = current[part] ?? (NamesIgnoringCase(current).TryGetValue(part, out var name) ? current[name] : null);
                 if (found == null)
                     return null;
                 current = found.TargetType == TreeEntryTargetType.Tree ? (Tree)found.Target : null;
             }
             return found;
+        }
+
+        private const int MaxFolderListings = 128;
+
+        // Names in a folder by tree id. A project's folder is looked up in every commit from before it existed, often for
+        // several projects, while its parent folder rarely changes. Tree ids identify the content, so this never expires.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<ObjectId, Dictionary<string, string>> FolderNames =
+            new System.Collections.Concurrent.ConcurrentDictionary<ObjectId, Dictionary<string, string>>();
+
+        private static Dictionary<string, string> NamesIgnoringCase(Tree folder)
+        {
+            if (FolderNames.TryGetValue(folder.Id, out var names))
+                return names;
+            names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in folder)
+            {
+                if (!names.ContainsKey(entry.Name))
+                    names[entry.Name] = entry.Name;
+            }
+            if (FolderNames.Count >= MaxFolderListings)
+                FolderNames.Clear();
+            return FolderNames[folder.Id] = names;
+        }
+
+        /// <summary>
+        /// Adds the files that differ between two trees at or below a path ("" is the repository root). Folders with the
+        /// same id in both trees are skipped without being read.
+        /// </summary>
+        internal static void AddChangedFiles(Tree before, Tree after, string path, List<string> files)
+        {
+            if (path.Length == 0)
+            {
+                CompareFolders(before, after, string.Empty, files);
+                return;
+            }
+            CompareEntries(FindEntry(before, path), FindEntry(after, path), path, files);
+        }
+
+        private static void CompareEntries(TreeEntry before, TreeEntry after, string path, List<string> files)
+        {
+            if (before != null && after != null && before.Target.Id == after.Target.Id && before.Mode == after.Mode)
+                return;
+
+            var isFileBefore = before != null && before.TargetType != TreeEntryTargetType.Tree;
+            var isFileAfter = after != null && after.TargetType != TreeEntryTargetType.Tree;
+            if (isFileBefore || isFileAfter)
+                files.Add(path);
+
+            var folderBefore = before == null || isFileBefore ? null : (Tree)before.Target;
+            var folderAfter = after == null || isFileAfter ? null : (Tree)after.Target;
+            if (folderBefore != null || folderAfter != null)
+                CompareFolders(folderBefore, folderAfter, path + "/", files);
+        }
+
+        private static void CompareFolders(Tree before, Tree after, string prefix, List<string> files)
+        {
+            var remaining = before?.ToDictionary(e => e.Name, StringComparer.Ordinal) ?? new Dictionary<string, TreeEntry>();
+            if (after != null)
+            {
+                foreach (var entry in after)
+                {
+                    remaining.TryGetValue(entry.Name, out var previous);
+                    remaining.Remove(entry.Name);
+                    CompareEntries(previous, entry, prefix + entry.Name, files);
+                }
+            }
+            foreach (var removed in remaining.Values)
+            {
+                CompareEntries(removed, null, prefix + removed.Name, files);
+            }
         }
 
         /// <summary>Submodule paths declared in a tree's .gitmodules (empty when it has none).</summary>
@@ -985,24 +1050,14 @@ namespace Mister.Version.Core.Services
                 }
                 scopes = scopes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-                // One diff, limited to the scopes, without rename detection (renames are reported as a
-                // delete of the old path plus an add of the new one, so both projects see the change).
-                var compareOptions = new CompareOptions { Similarity = SimilarityOptions.None };
-                var diff = scopes.Any(string.IsNullOrEmpty)
-                    ? _repository.Diff.Compare<TreeChanges>(tagCommit.Tree, _repository.Head.Tip.Tree, compareOptions)
-                    : _repository.Diff.Compare<TreeChanges>(tagCommit.Tree, _repository.Head.Tip.Tree, scopes, null, compareOptions);
-
+                // Compare the scopes' own trees: git's path-limited diff still visits much of a large repository. Renames
+                // are a delete of the old path plus an add of the new one, so both projects see the change.
                 var changedFiles = new List<string>();
-                foreach (var change in diff)
+                foreach (var scope in scopes)
                 {
-                    foreach (var path in new[] { change.Path, change.OldPath })
-                    {
-                        if (!string.IsNullOrEmpty(path) && scopes.Any(scope => IsUnderDirectory(path, scope)))
-                        {
-                            changedFiles.Add(path.Replace('\\', '/'));
-                        }
-                    }
+                    AddChangedFiles(tagCommit.Tree, _repository.Head.Tip.Tree, scope, changedFiles);
                 }
+                changedFiles.Sort(StringComparer.Ordinal);
 
                 // A scope inside a submodule (e.g. a reference to a project in a submodule) changes when the
                 // submodule's commit pointer moves; a pathspec diff below the gitlink does not report that
@@ -1088,7 +1143,10 @@ namespace Mister.Version.Core.Services
                     filter.ExcludeReachableFrom = fromCommit;
                 }
 
-                var height = _repository.Commits.QueryBy(filter).Count();
+                // The first request asks git; once several projects need a height, they are counted from one shared walk
+                var fromHead = toCommit.Id == _repository.Head?.Tip?.Id;
+                var height = (fromHead ? Graph.CountSince(_repository, fromCommit?.Id) : null)
+                    ?? _repository.Commits.QueryBy(filter).Count();
 
                 // Cache the result
                 if (_cache != null)
@@ -1320,6 +1378,10 @@ namespace Mister.Version.Core.Services
                 // Create the tag
                 var tag = _repository.Tags.Add(tagName, commit, new Signature("Mister.Version", "mister.version@automated.tag", DateTimeOffset.Now), message);
 
+                // Later lookups, also those of other projects in this build, must see the new tag
+                _tags = null;
+                _cache?.InvalidateTags();
+
                 return tag != null;
             }
             catch (Exception ex)
@@ -1355,7 +1417,9 @@ namespace Mister.Version.Core.Services
 
         public bool TagExists(string tagName)
         {
-            return _repository.Tags.Any(t => t.FriendlyName == tagName);
+            // Looked up by name instead of listing every tag
+            var reference = "refs/tags/" + tagName;
+            return Reference.IsValidName(reference) && _repository.Refs[reference] != null;
         }
 
         public bool HasSubmoduleChanges(Commit fromCommit, Commit toCommit = null)
@@ -1402,54 +1466,32 @@ namespace Mister.Version.Core.Services
             }
         }
 
-        // One incremental history walk from HEAD shared by every reachability check of this instance
-        private HashSet<ObjectId> _reachableFromHead;
-        private IEnumerator<Commit> _reachabilityWalk;
-        private bool _reachabilityWalkDone;
+        private CommitGraph _graph;
+
+        /// <summary>HEAD's history, shared with every other instance on the same commit; null without commits.</summary>
+        internal CommitGraph Graph
+        {
+            get
+            {
+                if (_graph == null)
+                {
+                    var head = _repository?.Head?.Tip;
+                    if (head != null)
+                        _graph = CommitGraph.For(_repository, head);
+                }
+                return _graph;
+            }
+        }
 
         /// <summary>
-        /// Whether <paramref name="commit"/> is HEAD or one of its ancestors. All calls share one lazy history
-        /// walk (no ordering), so checking many tags costs at most one pass over the history.
+        /// Whether a commit is HEAD or one of its ancestors. All projects share one history walk, so checking many tags
+        /// for many projects costs at most one pass over the history.
         /// </summary>
-        private bool IsReachableFromHead(Commit commit)
+        private bool IsReachableFromHead(ObjectId commit)
         {
-            if (commit == null)
-                return false;
-
             try
             {
-                var head = _repository?.Head?.Tip;
-                if (head == null)
-                    return false;
-
-                if (_reachableFromHead == null)
-                {
-                    _reachableFromHead = new HashSet<ObjectId>();
-                    _reachabilityWalk = _repository.Commits.QueryBy(new CommitFilter
-                    {
-                        IncludeReachableFrom = head,
-                        SortBy = CommitSortStrategies.None
-                    }).GetEnumerator();
-                }
-
-                if (_reachableFromHead.Contains(commit.Id))
-                    return true;
-
-                while (!_reachabilityWalkDone)
-                {
-                    if (!_reachabilityWalk.MoveNext())
-                    {
-                        _reachabilityWalkDone = true;
-                        break;
-                    }
-
-                    var id = _reachabilityWalk.Current.Id;
-                    _reachableFromHead.Add(id);
-                    if (id == commit.Id)
-                        return true;
-                }
-
-                return false;
+                return Graph != null && Graph.Contains(_repository, commit);
             }
             catch (Exception ex)
             {
@@ -1466,7 +1508,7 @@ namespace Mister.Version.Core.Services
 
             if (toCommit == null)
             {
-                return IsReachableFromHead(fromCommit);
+                return IsReachableFromHead(fromCommit.Id);
             }
 
             try
@@ -1509,27 +1551,55 @@ namespace Mister.Version.Core.Services
             public string Name { get; }
             public string TargetSha { get; }
             public SemVer SemVer { get; }
-            public bool Peeled { get; set; }
-            public Commit Commit { get; set; }
         }
 
-        private List<(string Name, string TargetSha)> _tagRefs;
+        private TagIndex _tags;
 
-        /// <summary>Every tag as (name, target sha), enumerated once per instance.</summary>
-        private List<(string Name, string TargetSha)> GetTagRefs()
+        /// <summary>Every tag, read once per instance, or once per repository state when a cache is shared.</summary>
+        private TagIndex Tags => _tags ?? (_tags = _cache == null
+            ? TagIndex.Read(_repository)
+            : _cache.GetOrAddTags(() => TagIndex.Read(_repository)));
+
+        /// <summary>Tags with one of the prefixes and a valid version after it, highest version first.</summary>
+        private List<TagCandidate> FindCandidates(IEnumerable<string> prefixes)
         {
-            if (_tagRefs != null)
-                return _tagRefs;
+            return OrderByPrecedence(Tags.Find(prefixes)
+                .Select(t => new TagCandidate(t.Tag.Name, t.Tag.TargetSha, ParseSemVer(t.Version)))
+                .Where(c => c.SemVer != null))
+                .ToList();
+        }
 
-            var list = new List<(string, string)>();
-            foreach (var reference in _repository.Refs.FromGlob("refs/tags/*"))
+        /// <summary>
+        /// A cached tag for use with this instance: its commit may come from a repository instance that is already
+        /// disposed, whose trees can no longer be read.
+        /// </summary>
+        private VersionTag Rebind(VersionTag tag)
+        {
+            if (tag.Commit == null)
+                return tag;
+            return new VersionTag
             {
-                var direct = reference.ResolveToDirectReference();
-                if (direct?.TargetIdentifier == null)
-                    continue;
-                list.Add((reference.CanonicalName.Substring("refs/tags/".Length), direct.TargetIdentifier));
+                Tag = tag.Tag == null ? null : _repository.Tags[tag.Tag.FriendlyName],
+                SemVer = tag.SemVer?.Clone(),
+                Commit = _repository.Lookup<Commit>(tag.Commit.Id),
+                IsGlobal = tag.IsGlobal,
+                ProjectName = tag.ProjectName
+            };
+        }
+
+        /// <summary>The most recently authored commit that has a tag, or null.</summary>
+        internal Commit FindNewestTaggedCommit()
+        {
+            var tags = Tags;
+            if (tags.NewestTaggedCommitSha == null)
+            {
+                tags.NewestTaggedCommitSha = _repository.Tags
+                    .Select(t => t.PeeledTarget as Commit)
+                    .Where(c => c != null)
+                    .OrderByDescending(c => c.Author.When)
+                    .FirstOrDefault()?.Sha ?? string.Empty;
             }
-            return _tagRefs = list;
+            return tags.NewestTaggedCommitSha.Length == 0 ? null : _repository.Lookup<Commit>(tags.NewestTaggedCommitSha);
         }
 
         // Tag/commit object sha -> peeled commit sha ("" when the tag doesn't point at a commit). Objects are
@@ -1537,12 +1607,9 @@ namespace Mister.Version.Core.Services
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> PeeledCommitShas =
             new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
 
-        private Commit Peel(TagCandidate candidate)
+        /// <summary>Sha of the commit a tag points at, or "" when it points at something else.</summary>
+        private string PeelSha(TagCandidate candidate)
         {
-            if (candidate.Peeled)
-                return candidate.Commit;
-            candidate.Peeled = true;
-
             if (!PeeledCommitShas.TryGetValue(candidate.TargetSha, out var commitSha))
             {
                 GitObject target = _repository.Lookup(candidate.TargetSha);
@@ -1553,16 +1620,20 @@ namespace Mister.Version.Core.Services
                     PeeledCommitShas.Clear();
                 PeeledCommitShas[candidate.TargetSha] = commitSha;
             }
+            return commitSha;
+        }
 
-            candidate.Commit = commitSha.Length == 0 ? null : _repository.Lookup<Commit>(commitSha);
-            return candidate.Commit;
+        private Commit Peel(TagCandidate candidate)
+        {
+            var commitSha = PeelSha(candidate);
+            return commitSha.Length == 0 ? null : _repository.Lookup<Commit>(commitSha);
         }
 
         private bool IsCandidateReachable(TagCandidate candidate)
         {
             // A tag on a tree or blob is not a version of any commit
-            var commit = Peel(candidate);
-            return commit != null && IsReachableFromHead(commit);
+            var commitSha = PeelSha(candidate);
+            return commitSha.Length != 0 && IsReachableFromHead(new ObjectId(commitSha));
         }
 
         /// <summary>
@@ -1586,7 +1657,7 @@ namespace Mister.Version.Core.Services
             return new VersionTag
             {
                 Tag = _repository.Tags[candidate.Name],
-                SemVer = candidate.SemVer,
+                SemVer = candidate.SemVer.Clone(), // the candidate is shared with other projects
                 Commit = Peel(candidate),
                 IsGlobal = isGlobal,
                 ProjectName = projectName
@@ -1618,7 +1689,8 @@ namespace Mister.Version.Core.Services
 
         public void Dispose()
         {
-            _reachabilityWalk?.Dispose();
+            if (_repository != null)
+                _graph?.Release(_repository);
             _repository?.Dispose();
         }
     }

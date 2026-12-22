@@ -415,7 +415,7 @@ namespace Mister.Version.Core.Services
             var propsFacts = new List<ProjectFileFacts>();
             foreach (var propsFile in GetDirectoryBuildPropsChain(projectPath, repositoryRoot))
             {
-                propsFacts.Add(ReadFacts(SafeReadAllText(propsFile)));
+                propsFacts.Add(ReadPropsFile(propsFile).Facts);
             }
 
             return Evaluate(propsFacts, ReadFacts(SafeReadAllText(projectPath)));
@@ -438,7 +438,7 @@ namespace Mister.Version.Core.Services
                 if (File.Exists(candidate))
                 {
                     chain.Add(candidate);
-                    if (!ImportsParentDirectoryBuildProps(SafeReadAllText(candidate)))
+                    if (!ReadPropsFile(candidate).ImportsParent)
                     {
                         break;
                     }
@@ -694,6 +694,42 @@ namespace Mister.Version.Core.Services
 
         private static string TrimDirectory(string path) =>
             path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        private sealed class PropsFile
+        {
+            public DateTime LastWriteTimeUtc { get; set; }
+            public long Length { get; set; }
+            public ProjectFileFacts Facts { get; set; }
+            public bool ImportsParent { get; set; }
+        }
+
+        // The same few Directory.Build.props files apply to every project below them
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PropsFile> PropsFiles =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, PropsFile>(StringComparer.Ordinal);
+
+        /// <summary>A Directory.Build.props file, parsed again only when it changes.</summary>
+        private static PropsFile ReadPropsFile(string path)
+        {
+            var info = new FileInfo(path);
+            var exists = info.Exists;
+            if (exists && PropsFiles.TryGetValue(path, out var known) &&
+                known.LastWriteTimeUtc == info.LastWriteTimeUtc && known.Length == info.Length)
+            {
+                return known;
+            }
+
+            var content = SafeReadAllText(path);
+            var file = new PropsFile
+            {
+                LastWriteTimeUtc = exists ? info.LastWriteTimeUtc : default,
+                Length = exists ? info.Length : -1,
+                Facts = ReadFacts(content),
+                ImportsParent = ImportsParentDirectoryBuildProps(content)
+            };
+            if (exists && content != null)
+                PropsFiles[path] = file;
+            return file;
+        }
 
         private static string SafeReadAllText(string path)
         {

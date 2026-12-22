@@ -20,6 +20,25 @@ namespace Mister.Version.Core.Services
         /// </summary>
         public static System.Collections.Generic.IReadOnlyList<string> DefaultConfigFileNames => DefaultConfigFiles;
 
+        // Building a deserializer inspects every configuration type, which costs far more than reading the file, and the
+        // file is read for every project. The result is not shared: project settings are merged into it.
+        private static readonly Lazy<IDeserializer> StrictDeserializer = new Lazy<IDeserializer>(() => new DeserializerBuilder()
+            .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.CamelCaseNamingConvention.Instance)
+            .Build());
+
+        private static readonly Lazy<IDeserializer> LenientDeserializer = new Lazy<IDeserializer>(() => new DeserializerBuilder()
+            .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.CamelCaseNamingConvention.Instance)
+            .IgnoreUnmatchedProperties()
+            .Build());
+
+        private static VersionConfig Deserialize(IDeserializer deserializer, string yaml)
+        {
+            lock (deserializer)
+            {
+                return deserializer.Deserialize<VersionConfig>(yaml);
+            }
+        }
+
         /// <summary>
         /// Loads configuration from a YAML file or discovers default configuration files
         /// </summary>
@@ -80,10 +99,7 @@ namespace Mister.Version.Core.Services
                 VersionConfig config;
                 try
                 {
-                    config = new DeserializerBuilder()
-                        .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.CamelCaseNamingConvention.Instance)
-                        .Build()
-                        .Deserialize<VersionConfig>(yaml);
+                    config = Deserialize(StrictDeserializer.Value, yaml);
                 }
                 catch (YamlDotNet.Core.YamlException ex) when (ex.Message.IndexOf("not found on type", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                                 ex.InnerException?.Message.IndexOf("not found on type", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -91,11 +107,7 @@ namespace Mister.Version.Core.Services
                     // An unknown key used to discard the entire file silently. Keep every known setting and say
                     // which key is not understood.
                     logger?.Invoke("Warning", $"{configPath}: {GetInnermostMessage(ex)} Unknown keys are ignored; the rest of the configuration is applied.");
-                    config = new DeserializerBuilder()
-                        .WithNamingConvention(YamlDotNet.Serialization.NamingConventions.CamelCaseNamingConvention.Instance)
-                        .IgnoreUnmatchedProperties()
-                        .Build()
-                        .Deserialize<VersionConfig>(yaml);
+                    config = Deserialize(LenientDeserializer.Value, yaml);
                 }
                 logger?.Invoke("Info", $"Loaded configuration from {configPath}");
 

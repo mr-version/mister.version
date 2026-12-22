@@ -18,8 +18,8 @@ public class MonoRepoVersionTask : Task
     // Static cache shared across all task instances in the same build
     // This significantly improves performance in multi-project builds
     private static readonly object _cacheLock = new object();
-    private static VersionCache _staticCache;
-    private static string _cacheRepoRoot;
+    // One cache per repository and configuration file, so projects that use different ones don't clear each other's
+    private static readonly Dictionary<string, VersionCache> _sharedCaches = new Dictionary<string, VersionCache>(StringComparer.Ordinal);
 
     /// <summary>
     /// Path to the project file being built
@@ -377,33 +377,30 @@ public class MonoRepoVersionTask : Task
     public bool MajorVersionApproved { get; set; } = false;
 
     /// <summary>
-    /// Gets or creates the static cache for the current repository
+    /// Gets or creates the cache shared by all projects of a repository in this process. Null when caching is off or the
+    /// repository state is unknown, because a cache that cannot be invalidated would keep outdated tags.
     /// </summary>
-    private VersionCache GetOrCreateCache(string repoRoot, string repositoryStateKey)
+    internal static VersionCache GetOrCreateCache(string repoRoot, string configFile, string repositoryStateKey, TaskLoggingHelper log)
     {
-        if (!EnableCache)
+        if (repositoryStateKey == null)
             return null;
 
         lock (_cacheLock)
         {
-            // If cache doesn't exist or is for a different repo, create a new one
-            if (_staticCache == null || _cacheRepoRoot != repoRoot)
+            var key = repoRoot + "|" + configFile;
+            if (!_sharedCaches.TryGetValue(key, out var cache))
             {
-                _staticCache = new VersionCache(repoRoot, repositoryStateKey);
-                _cacheRepoRoot = repoRoot;
-                Log.LogMessage(MessageImportance.Low, $"[Mister.Version] Created new cache for repository: {repoRoot}");
+                _sharedCaches[key] = cache = new VersionCache(repoRoot, repositoryStateKey);
+                log.LogMessage(MessageImportance.Low, $"[Mister.Version] Created new cache for repository: {repoRoot}");
             }
-            else
+            else if (cache.ValidateAndInvalidate(repositoryStateKey))
             {
-                // Invalidate when anything the versions depend on changed (HEAD, branch, tags, config) - not just HEAD,
-                // otherwise a tag created between two builds served by the same reused MSBuild node is ignored.
-                if (_staticCache.ValidateAndInvalidate(repositoryStateKey))
-                {
-                    Log.LogMessage(MessageImportance.Low, "[Mister.Version] Cache invalidated due to repository state change");
-                }
+                // Anything the versions depend on changed (HEAD, branch, tags, config) - not just HEAD, otherwise a tag
+                // created between two builds served by the same reused MSBuild node is ignored.
+                log.LogMessage(MessageImportance.Low, "[Mister.Version] Cache invalidated due to repository state change");
             }
 
-            return _staticCache;
+            return cache;
         }
     }
 
@@ -414,8 +411,7 @@ public class MonoRepoVersionTask : Task
     {
         lock (_cacheLock)
         {
-            _staticCache = null;
-            _cacheRepoRoot = null;
+            _sharedCaches.Clear();
         }
         VersionResultCache.ClearMemory();
     }
@@ -470,7 +466,7 @@ public class MonoRepoVersionTask : Task
 
             // Fingerprint of everything the version depends on (HEAD, branch, tags, config, ...).
             // Computed once per build per node and reused by every project / TFM in that node.
-            var repositoryState = GetRepositoryFingerprint(gitRepoRoot);
+            var repositoryState = GetRepositoryFingerprint(gitRepoRoot, ConfigFile, BuildEngine, Log);
 
             // Side effects (project file update, tag creation, changelog) must run every time, so skip the result cache.
             string resultCacheKey = null;
@@ -490,7 +486,7 @@ public class MonoRepoVersionTask : Task
             }
 
             // Get or create cache
-            var cache = GetOrCreateCache(gitRepoRoot, repositoryState);
+            var cache = EnableCache ? GetOrCreateCache(gitRepoRoot, ConfigFile, repositoryState, Log) : null;
 
             // Log cache statistics if in debug mode
             if (Debug && cache != null)
@@ -775,14 +771,14 @@ public class MonoRepoVersionTask : Task
     /// Returns the repository fingerprint, memoized for the duration of the current build in this node
     /// (IBuildEngine4 registered task object), or null if the repository cannot be read.
     /// </summary>
-    private string GetRepositoryFingerprint(string repoRoot)
+    internal static string GetRepositoryFingerprint(string repoRoot, string configFile, IBuildEngine buildEngine, TaskLoggingHelper log)
     {
-        var configFile = string.IsNullOrEmpty(ConfigFile) ? null : Path.GetFullPath(ConfigFile);
+        configFile = string.IsNullOrEmpty(configFile) ? null : Path.GetFullPath(configFile);
         var key = "Mister.Version.RepositoryFingerprint|" + repoRoot + "|" + configFile;
 
         try
         {
-            if (BuildEngine is IBuildEngine4 engine4 &&
+            if (buildEngine is IBuildEngine4 engine4 &&
                 engine4.GetRegisteredTaskObject(key, RegisteredTaskObjectLifetime.Build) is string memoized)
             {
                 return memoized;
@@ -790,7 +786,7 @@ public class MonoRepoVersionTask : Task
 
             var fingerprint = RepositoryFingerprint.Compute(repoRoot, configFile);
 
-            if (BuildEngine is IBuildEngine4 engine)
+            if (buildEngine is IBuildEngine4 engine)
             {
                 engine.RegisterTaskObject(key, fingerprint, RegisteredTaskObjectLifetime.Build, allowEarlyCollection: false);
             }
@@ -800,7 +796,7 @@ public class MonoRepoVersionTask : Task
         catch (Exception ex)
         {
             // Caching is disabled if the repository state can't be fingerprinted; the calculation still runs.
-            Log.LogMessage(MessageImportance.Low, $"[Mister.Version] Unable to fingerprint repository state: {ex.Message}");
+            log.LogMessage(MessageImportance.Low, $"[Mister.Version] Unable to fingerprint repository state: {ex.Message}");
             return null;
         }
     }

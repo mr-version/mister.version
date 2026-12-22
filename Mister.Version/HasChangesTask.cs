@@ -155,7 +155,9 @@ public class HasChangesTask : Task
             DiscoveredRepoRoot = gitRepoRoot;
 
             // Create change detection service
-            using var changeDetectionService = new HasChangesService(gitRepoRoot, logger);
+            var cache = MonoRepoVersionTask.GetOrCreateCache(gitRepoRoot, null,
+                MonoRepoVersionTask.GetRepositoryFingerprint(gitRepoRoot, null, BuildEngine, Log), Log);
+            using var changeDetectionService = new HasChangesService(gitRepoRoot, logger, cache);
 
             // Prepare request
             var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(ProjectPath));

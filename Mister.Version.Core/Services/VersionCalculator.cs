@@ -662,6 +662,11 @@ namespace Mister.Version.Core.Services
         /// </summary>
         private LibGit2Sharp.Commit FindLastTaggedCommit()
         {
+            if (_gitService is GitService git)
+            {
+                return git.FindNewestTaggedCommit();
+            }
+
             foreach (var tag in _gitService.Repository.Tags.OrderByDescending(t => (t.PeeledTarget as LibGit2Sharp.Commit)?.Author.When))
             {
                 var tagCommit = tag.PeeledTarget as LibGit2Sharp.Commit;
@@ -1018,22 +1023,31 @@ namespace Mister.Version.Core.Services
                     return VersionBumpType.None;
                 }
 
-                var filter = new LibGit2Sharp.CommitFilter
+                // When several projects are versioned, the commits come from the shared history, which already contains only
+                // those that changed one of the scopes.
+                var scopes = GetChangeScopes(options);
+                var graph = (_gitService as GitService)?.Graph;
+                var commits = graph?.CommitsSince(_gitService.Repository, baseVersionTag?.Commit?.Id, scopes)
+                    ?.Select(id => (LibGit2Sharp.Commit)_gitService.Repository.Lookup(id)).ToList();
+                var scoped = commits != null;
+                if (!scoped)
                 {
-                    IncludeReachableFrom = head,
-                    SortBy = LibGit2Sharp.CommitSortStrategies.Topological | LibGit2Sharp.CommitSortStrategies.Time
-                };
-                if (baseVersionTag?.Commit != null)
-                {
-                    filter.ExcludeReachableFrom = baseVersionTag.Commit;
+                    var filter = new LibGit2Sharp.CommitFilter
+                    {
+                        IncludeReachableFrom = head,
+                        SortBy = LibGit2Sharp.CommitSortStrategies.Topological | LibGit2Sharp.CommitSortStrategies.Time
+                    };
+                    if (baseVersionTag?.Commit != null)
+                    {
+                        filter.ExcludeReachableFrom = baseVersionTag.Commit;
+                    }
+                    commits = _gitService.Repository.Commits.QueryBy(filter).ToList();
                 }
-                var commits = _gitService.Repository.Commits.QueryBy(filter).ToList();
 
                 // Only commits that touched this project, its dependencies or its monitored paths decide its bump:
                 // a "feat:" in an unrelated project must not raise this project's minor version. (A merge commit
                 // touches a scope when it brings changes to it into the first-parent line.)
-                var scopes = GetChangeScopes(options);
-                if (scopes != null)
+                if (scopes != null && !scoped)
                 {
                     commits = commits.Where(c =>
                     {
@@ -1543,6 +1557,9 @@ namespace Mister.Version.Core.Services
         {
             if (shas.Count == 0)
                 return false;
+            var known = (_gitService as GitService)?.Graph?.MergeBringsInAnyOf(merge.Id, shas.Select(sha => new LibGit2Sharp.ObjectId(sha)).ToList());
+            if (known.HasValue)
+                return known.Value;
             try
             {
                 var filter = new LibGit2Sharp.CommitFilter
