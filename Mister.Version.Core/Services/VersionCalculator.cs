@@ -140,7 +140,7 @@ namespace Mister.Version.Core.Services
                 LogVersionTagInfo(globalVersionTag, projectVersionTag, baseVersionTag);
             }
 
-            var lastReleaseTag = FindLastReleaseBeforeConfigVersion(baseVersionTag, projectVersionTag, branchType, options);
+            var lastReleaseTag = FindLastReleaseOfEarlierSeries(baseVersionTag, projectVersionTag, branchType, options);
 
             // Calculate the new version based on changes
             var result = CalculateNewVersion(baseVersionTag, projectVersionTag, globalVersionTag, lastReleaseTag,
@@ -258,14 +258,15 @@ namespace Mister.Version.Core.Services
         }
 
         /// <summary>
-        /// When the configured baseVersion starts a series the project has no tag in yet, finds the project's last
+        /// When the configured baseVersion or a release branch starts a series without a tag yet, finds the project's last
         /// release: changes count from it, and an unchanged project keeps its version. Null when the base version
         /// comes from a tag, or when neither a project tag nor a global tag is reachable.
         /// </summary>
-        private VersionTag FindLastReleaseBeforeConfigVersion(VersionTag baseVersionTag, VersionTag projectTag,
+        private VersionTag FindLastReleaseOfEarlierSeries(VersionTag baseVersionTag, VersionTag projectTag,
             BranchType branchType, VersionOptions options)
         {
-            if (baseVersionTag.Commit != null || string.IsNullOrEmpty(options.BaseVersion))
+            if (baseVersionTag.Commit != null ||
+                (string.IsNullOrEmpty(options.BaseVersion) && branchType != BranchType.Release))
             {
                 return null;
             }
@@ -433,7 +434,14 @@ namespace Mister.Version.Core.Services
                 isInitialRepository = CheckIfTrulyInitialRepository(isInitialRepository);
             }
 
-            if (isInitialRepository)
+            if (string.IsNullOrEmpty(options.BaseVersion) && lastReleaseTag != null)
+            {
+                // A release branch without a tag in its series yet: not an initial repository, so count changes
+                // from the last release
+                isInitialRepository = false;
+                hasChanges = ProjectOrMonitoredPathsChanged(lastReleaseTag.Commit, projectPath, options);
+            }
+            else if (isInitialRepository)
             {
                 // For initial repository with no tags, always consider it as having changes
                 hasChanges = true;

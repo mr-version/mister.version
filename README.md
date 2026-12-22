@@ -77,7 +77,8 @@ MonoRepo Versioning uses Git history to intelligently determine when to incremen
 - **Dev Branch**: Dev branches produce a prerelease with the commit height (8.2.0 → 8.2.1-dev.3)
   - With conventional commits enabled: Analyzes commit messages to determine bump type
 - **Release Branches**: Final versions within the branch's major.minor (`release/7.3` at 7.3.1 → 7.3.2). A release
-  branch whose name holds no version (`release/next`, `release/foo`) is versioned like the main branch
+  branch whose name holds no version (`release/next`, `release/foo`) is versioned like the main branch. A project
+  without changes since its last release keeps that version; the branch's version starts with its first change
 - **Feature Branches**: Prerelease named after the branch with the commit height (8.2.0 → 8.2.1-feature-name.3).
   `feature/`, `bugfix/` and `hotfix/` prefixes are removed; a numeric name loses leading zeros so the version stays
   valid SemVer (`feature/0042` → `8.2.1-42.3`). Without any version tag yet, the height counts all commits
