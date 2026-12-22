@@ -1,10 +1,20 @@
 # Mister.Version
 
-![version](https://img.shields.io/badge/version-3.0.0-blue.svg)
+![version](https://img.shields.io/badge/version-3.1.0-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-8.0-purple.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 A sophisticated automatic versioning system for .NET monorepos built on MSBuild with enhanced support for development workflows and feature branches. Mister.Version (MR Version → MonoRepo Version) provides intelligent, change-based versioning that increases version numbers only when actual changes are detected in a project or its dependencies.
+
+## ✨ What's New in v3.1.0
+
+- **Only changed projects get a new version**: With a new `baseVersion` or a new release branch, a project keeps its last released version until it or one of its (transitive) dependencies changes. Tagging one project no longer hides another project's pending change
+- **⚠️ Release branches**: Creating a release branch such as `release/9.0` no longer gives unchanged projects the branch's version
+- **`HasChangesTask`**: Compares with the last release on release branches too, and ignores tags that are not reachable from HEAD
+- **Changelog from MSBuild**: `MonoRepoGenerateChangelog` is implemented
+- **All platforms**: The package ships libgit2 for every supported OS and architecture
+- **CLI and MSBuild parity**: Both evaluate project references like MSBuild and report the same versions
+- **Security**: System.Text.Json and YamlDotNet updated for high-severity advisories
 
 ## ✨ What's New in v3.0.0
 
@@ -553,13 +563,13 @@ Set `MonoRepoIncludeBranchInMetadata=true` to also add `+<branch>` build metadat
 #### Option 1: NuGet Package
 
 ```bash
-dotnet add package Mister.Version --version 3.0.0
+dotnet add package Mister.Version --version 3.1.0
 ```
 
 #### Option 2: CLI Tool
 
 ```bash
-dotnet tool install --global Mister.Version.CLI --version 3.0.0
+dotnet tool install --global Mister.Version.CLI --version 3.1.0
 ```
 
 ### Basic Setup
