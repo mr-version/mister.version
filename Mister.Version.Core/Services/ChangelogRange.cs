@@ -122,7 +122,7 @@ namespace Mister.Version.Core.Services
             var dir = NormalizeDirectory(projectDirectory);
             foreach (var commit in repo.Commits.QueryBy(filter))
             {
-                if (dir == null || TouchesDirectory(repo, commit, dir))
+                if (dir == null || TouchesDirectory(commit, dir))
                 {
                     result.Commits.Add(commit);
                 }
@@ -140,11 +140,10 @@ namespace Mister.Version.Core.Services
             return dir.Length == 0 || dir == "." ? null : dir;
         }
 
-        private static bool TouchesDirectory(Repository repo, Commit commit, string directory)
+        internal static bool TouchesDirectory(Commit commit, string directory)
         {
-            var parent = commit.Parents.FirstOrDefault();
-            var changes = repo.Diff.Compare<TreeChanges>(parent?.Tree, commit.Tree, new[] { directory + "/" });
-            return changes.Count > 0;
+            // Compares the folder's id in both trees; a path-limited diff reads far more of a large repository
+            return GitService.PathChanged(commit.Parents.FirstOrDefault()?.Tree, commit.Tree, directory);
         }
     }
 }

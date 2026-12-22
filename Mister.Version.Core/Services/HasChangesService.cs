@@ -18,10 +18,15 @@ namespace Mister.Version.Core.Services
         private bool _disposed = false;
 
         public HasChangesService(string repoRoot, Action<string, string> logger)
+            : this(repoRoot, logger, null)
+        {
+        }
+
+        public HasChangesService(string repoRoot, Action<string, string> logger, VersionCache cache)
         {
             _repoRoot = repoRoot;
             _logger = logger ?? ((level, message) => { });
-            _gitService = new GitService(repoRoot, null, _logger);
+            _gitService = new GitService(repoRoot, cache, _logger);
         }
 
         /// <summary>
@@ -291,23 +296,12 @@ namespace Mister.Version.Core.Services
                 }
                 scopes = scopes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-                // Pathspec-limited diff without rename detection; both sides of a move are reported, and paths
-                // are matched on directory boundaries (src/Lib1 must not match src/Lib10).
-                var options = new CompareOptions { Similarity = SimilarityOptions.None };
-                var diff = scopes.Any(string.IsNullOrEmpty)
-                    ? _gitService.Repository.Diff.Compare<TreeChanges>(sinceCommit.Tree, headCommit.Tree, options)
-                    : _gitService.Repository.Diff.Compare<TreeChanges>(sinceCommit.Tree, headCommit.Tree, scopes, null, options);
-
-                foreach (var change in diff)
+                // No rename detection: both sides of a move are reported
+                foreach (var scope in scopes)
                 {
-                    foreach (var path in new[] { change.Path, change.OldPath })
-                    {
-                        if (!string.IsNullOrEmpty(path) && scopes.Any(scope => GitService.IsUnderDirectory(path, scope)))
-                        {
-                            changedFiles.Add(path);
-                        }
-                    }
+                    GitService.AddChangedFiles(sinceCommit.Tree, headCommit.Tree, scope, changedFiles);
                 }
+                changedFiles.Sort(StringComparer.Ordinal);
             }
             catch (Exception ex)
             {

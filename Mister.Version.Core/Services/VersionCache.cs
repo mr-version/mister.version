@@ -26,6 +26,8 @@ namespace Mister.Version.Core.Services
         private Dictionary<string, int> _commitHeightCache;
         private Dictionary<string, bool> _projectChangesCache;
 
+        private TagIndex _tags;
+
         // Version calculation cache
         private Dictionary<string, VersionResult> _versionResultsCache;
 
@@ -72,6 +74,7 @@ namespace Mister.Version.Core.Services
                 _allProjects = null;
                 _projectDependenciesCache.Clear();
 
+                _tags = null;
                 _globalVersionTagsCache = null;
                 _projectVersionTagsCache.Clear();
                 _commitHeightCache.Clear();
@@ -128,6 +131,24 @@ namespace Mister.Version.Core.Services
         #endregion
 
         #region Git Operations Cache
+
+        /// <summary>Forgets the tag list, after a tag was created.</summary>
+        internal void InvalidateTags()
+        {
+            lock (_lock)
+            {
+                _tags = null;
+            }
+        }
+
+        /// <summary>The repository's tags, read once until the cache is invalidated.</summary>
+        internal TagIndex GetOrAddTags(System.Func<TagIndex> read)
+        {
+            lock (_lock)
+            {
+                return _tags ?? (_tags = read());
+            }
+        }
 
         /// <summary>
         /// Gets cached global version tags
