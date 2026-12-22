@@ -43,8 +43,8 @@
 		     MSBuild's plugin load context) and tasks/net472/lib/win32/<arch> (LibGit2Sharp's .NET Framework probe path) -->
 		<PackageReference Include="LibGit2Sharp.NativeBinaries" Version="2.0.324" PrivateAssets="all" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" PrivateAssets="all" />
-		<PackageReference Include="System.Text.Json" Version="10.0.11" PrivateAssets="all" />
-		<PackageReference Include="YamlDotNet" Version="18.1.0" PrivateAssets="all" />
+		<PackageReference Include="System.Text.Json" Version="10.0.16" PrivateAssets="all" />
+		<PackageReference Include="YamlDotNet" Version="18.1.2" PrivateAssets="all" />
 	</ItemGroup>
 
 	<!-- Reference the core project -->
