@@ -9,6 +9,10 @@ name: Build and Publish to NuGet
 #
 # Publishing a version that already exists on nuget.org fails the run (no --skip-duplicate), so an
 # un-bumped re-publish is visible instead of a silent green no-op.
+#
+# Authentication uses nuget.org Trusted Publishing (OIDC), so no API key is stored. It needs:
+#   - a policy on nuget.org for this repository and the workflow file nuget-publish.yml (renaming the file breaks it)
+#   - the repository variable NUGET_USER: the nuget.org profile name (not email) of the policy's creator
 
 on:
   push:
@@ -24,12 +28,22 @@ on:
 
 permissions:
   contents: read
+  id-token: write  # request the OIDC token that nuget.org exchanges for a short-lived API key
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
+    - name: Check Publishing Setup
+      env:
+        NUGET_USER: ${{ vars.NUGET_USER }}
+      run: |
+        if [ -z "$NUGET_USER" ]; then
+          echo "::error::The repository variable NUGET_USER is not set (nuget.org profile name of the trusted publishing policy's creator)."
+          exit 1
+        fi
+
     - name: Checkout Repo
       uses: actions/checkout@v4
       with:
@@ -103,9 +117,16 @@ jobs:
           fi
         done
 
+    # Right before the push: the key is only valid for about an hour
+    - name: Log in to NuGet
+      id: nuget-login
+      uses: NuGet/login@v1
+      with:
+        user: ${{ vars.NUGET_USER }}
+
     - name: Publish to NuGet
       env:
-        NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
       run: |
         # No --skip-duplicate: pushing a version that already exists fails the run.
         dotnet nuget push ./nupkg/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
