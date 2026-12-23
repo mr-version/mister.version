@@ -1,10 +1,16 @@
 # Mister.Version
 
-![version](https://img.shields.io/badge/version-3.1.0-blue.svg)
+![version](https://img.shields.io/badge/version-3.1.1-blue.svg)
 ![.NET](https://img.shields.io/badge/.NET-8.0-purple.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 A sophisticated automatic versioning system for .NET monorepos built on MSBuild with enhanced support for development workflows and feature branches. Mister.Version (MR Version → MonoRepo Version) provides intelligent, change-based versioning that increases version numbers only when actual changes are detected in a project or its dependencies.
+
+## ✨ What's New in v3.1.1
+
+- **Much faster in large monorepos**: Projects share one read of the git history and tags. A first MSBuild build of 675 projects in azure-sdk-for-net takes about 10 seconds instead of 167
+- **Faster reports and `HasChangesTask`**: Feature and dev branches, file patterns and conventional commits gain the most
+- **Same versions**: Calculated versions do not change
 
 ## ✨ What's New in v3.1.0
 
@@ -563,13 +569,13 @@ Set `MonoRepoIncludeBranchInMetadata=true` to also add `+<branch>` build metadat
 #### Option 1: NuGet Package
 
 ```bash
-dotnet add package Mister.Version --version 3.1.0
+dotnet add package Mister.Version --version 3.1.1
 ```
 
 #### Option 2: CLI Tool
 
 ```bash
-dotnet tool install --global Mister.Version.CLI --version 3.1.0
+dotnet tool install --global Mister.Version.CLI --version 3.1.1
 ```
 
 ### Basic Setup
